@@ -30,6 +30,14 @@ jobs:
         run: 'cargo test --locked -p victory-gpu --features diagnostics pool::tests:: -- --test-threads=1'
       - name: Source policy
         run: cargo xtask policy
+      - name: Validate diagnostic launcher syntax
+        if: matrix.version == 'experimental'
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("$PWD/scripts/rtx5060-test.ps1", [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count) { $errors | Format-List; exit 1 }
       - name: Record revision
         shell: pwsh
         run: git rev-parse HEAD | Set-Content target/diag/REVISION.txt
