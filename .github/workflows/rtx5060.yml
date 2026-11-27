@@ -1,0 +1,42 @@
+name: RTX 5060 experimental build
+on:
+  push:
+    branches: ['rtx5060/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [baseline, experimental]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ matrix.version == 'baseline' && '4eb6cfdf9e61cb112f1f811344ec0dd309eddd6c' || github.sha }}
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: rtx5060-${{ matrix.version }}
+      - name: Compile diagnostics binary
+        run: cargo build --locked --profile diag -p victory --features diagnostics
+      - name: CPU-only frame statistics tests
+        if: matrix.version == 'experimental'
+        run: cargo test --locked -p victory-gpu --features diagnostics frame_stats::
+      - name: Pool lifetime and trimming regression
+        run: cargo test --locked -p victory-gpu --features diagnostics pool::tests:: -- --test-threads=1
+      - name: Source policy
+        run: cargo xtask policy
+      - name: Record revision
+        shell: pwsh
+        run: git rev-parse HEAD | Set-Content target/diag/REVISION.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: victory-${{ matrix.version }}-windows-x64
+          path: |
+            target/diag/victory.exe
+            target/diag/REVISION.txt
+          if-no-files-found: error
