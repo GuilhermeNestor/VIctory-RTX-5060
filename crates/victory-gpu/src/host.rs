@@ -9267,6 +9267,8 @@ fn meter_lines(lines: impl FnOnce() + Send + 'static) {
 
 struct Meter {
     last_present: windows::core::HRESULT,
+    last_frame: Option<std::time::Instant>,
+    frame_stats: crate::frame_stats::FrameStats,
     since: std::time::Instant,
     frames: u32,
     #[cfg(feature = "diagnostics")]
@@ -9282,6 +9284,8 @@ impl Meter {
         let now = std::time::Instant::now();
         Meter {
             last_present: windows::Win32::Foundation::S_OK,
+            last_frame: None,
+            frame_stats: crate::frame_stats::FrameStats::new(),
             since: now,
             frames: 0,
             #[cfg(feature = "diagnostics")]
@@ -9313,6 +9317,10 @@ impl Meter {
 
     /// Counts a presented frame.
     fn frame(&mut self, hwnd: HWND) {
+        let now = std::time::Instant::now();
+        if let Some(last) = self.last_frame.replace(now) {
+            self.frame_stats.record((now - last).as_secs_f64() * 1000.0);
+        }
         #[cfg(feature = "diagnostics")]
         tracing::debug!(target: "victory_gpu::frame", token = crate::frame::current(), "present");
         #[cfg(feature = "diagnostics")]
@@ -9343,7 +9351,44 @@ impl Meter {
         }
         #[cfg(feature = "diagnostics")]
         let copy_stats_frames = if five { std::mem::take(&mut self.copy_stats_frames) as f64 } else { 0.0 };
+        let frame_stats = self.frame_stats.finish();
         meter_lines(move || {
+            if let Some(s) = frame_stats {
+                tracing::info!(target: "victory_gpu::metrics",
+                    samples = s.count, omitted = s.omitted,
+                    mean_ms = s.mean_ms, median_ms = s.median_ms,
+                    p95_ms = s.p95_ms, p99_ms = s.p99_ms, max_ms = s.max_ms,
+                    "present intervals");
+            }
+            if let Some(h) = host() {
+                match h.video_memory_groups() {
+                    Some([local, shared]) => tracing::info!(target: "victory_gpu::metrics",
+                        local_budget_bytes = local[0], local_used_bytes = local[1],
+                        shared_budget_bytes = shared[0], shared_used_bytes = shared[1],
+                        "DXGI memory sample"),
+                    None => tracing::warn!(target: "victory_gpu::metrics", "DXGI memory sample unavailable"),
+                }
+            }
+            match ram_sample() {
+                Some((working, committed, free_ram, free_commit, total_ram, commit_limit)) => {
+                    tracing::info!(target: "victory_gpu::metrics",
+                        working_set_bytes = working, process_commit_bytes = committed,
+                        available_ram_bytes = free_ram, available_commit_bytes = free_commit,
+                        total_ram_bytes = total_ram, commit_limit_bytes = commit_limit,
+                        "host memory sample");
+                }
+                None => tracing::warn!(target: "victory_gpu::metrics", "host memory sample unavailable"),
+            }
+            let (hits, misses) = crate::shader_cache::counts();
+            let queued = crate::draw::HEAP_TEXTURES_QUEUE[0].load(Ordering::Relaxed);
+            tracing::info!(target: "victory_gpu::metrics",
+                fps, draws_per_frame = draws,
+                shader_cache_hits = hits, shader_cache_misses = misses,
+                pipelines_pending = crate::pipeline::making(),
+                texture_slots_queued = queued,
+                texture_slots_waiting = crate::draw::HEAP_TEXTURES_WAITING.load(Ordering::Relaxed),
+                allocation_oom_observed = crate::residency::allocation_oom_count(),
+                "runtime counters; cumulative cache and OOM counts, current queue gauges");
             // Of a frame, ms preparing submissions and ms waiting for the GPU.
             let [cpu, gpu] = [0, 1].map(|i| {
                 SUBMISSION_US[i].swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames

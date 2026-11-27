@@ -36,9 +36,16 @@ fn memory_status() -> Option<MEMORYSTATUSEX> {
 static NEXT_COMMIT_SAMPLE: AtomicU64 = AtomicU64::new(0);
 static AVAILABLE_COMMIT: AtomicU64 = AtomicU64::new(u64::MAX);
 static RETRY_UPLOAD_AT: AtomicU64 = AtomicU64::new(0);
+static ALLOCATION_OOM: AtomicU64 = AtomicU64::new(0);
+
+/// E_OUTOFMEMORY errors routed through this module, not all process allocations.
+pub(crate) fn allocation_oom_count() -> u64 {
+    ALLOCATION_OOM.load(Ordering::Relaxed)
+}
 
 pub(crate) fn allocation_error(error: &windows::core::Error) {
     if error.code() == windows::Win32::Foundation::E_OUTOFMEMORY {
+        ALLOCATION_OOM.fetch_add(1, Ordering::Relaxed);
         RETRY_UPLOAD_AT.fetch_max(crate::host::coarse_ms().saturating_add(500), Ordering::Relaxed);
     }
 }
