@@ -38,19 +38,46 @@ const STAGING_KEPT: usize = 8;
 /// How many are kept now.
 static SPARES: AtomicUsize = AtomicUsize::new(SPARE);
 
+/// Optional cap on empty texture blocks, in MiB, rounded down to whole
+/// 64 MiB blocks. Unset keeps upstream policy. Live and resting pieces
+/// are never reclaimed by this setting. Read once per process.
+/// `VICTORY_POOL_SPARE_MIB=256`: at most four empty texture blocks.
+fn spare_cap() -> usize {
+    static CAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *CAP.get_or_init(|| {
+        let Ok(value) = std::env::var("VICTORY_POOL_SPARE_MIB") else { return SPARE_KEPT };
+        match value.trim().parse::<u64>() {
+            Ok(mib) => {
+                let blocks = (mib / (BLOCK >> 20)).min(SPARE_KEPT as u64) as usize;
+                tracing::info!(blocks, mib = (blocks as u64 * BLOCK) >> 20, "empty texture pool cap");
+                blocks
+            }
+            Err(e) => {
+                tracing::warn!(value, error = %e, "invalid VICTORY_POOL_SPARE_MIB; keeping upstream pool policy");
+                SPARE_KEPT
+            }
+        }
+    })
+}
+
 /// Sets how many empty blocks stay, by the card's memory (budget and use):
 /// [`SPARE_KEPT`] below 85 % ([`crate::host::keep_freed`]), else [`SPARE`].
 /// Asked once a second.
 pub(crate) fn room(memory: Option<[u64; 4]>) {
     if !crate::residency::on() {
-        SPARES.store(spares(memory, crate::host::keep_freed()), Ordering::Relaxed);
+        let limit = spares(memory, crate::host::keep_freed()).min(spare_cap());
+        SPARES.store(limit, Ordering::Relaxed);
+        // The opt-in cap also works without host-RAM admission enabled.
+        if spare_cap() < SPARE_KEPT && let Ok(mut pool) = TEXTURES.try_lock() {
+            pool.reclaim(now(), limit, true);
+        }
         return;
     }
     // (`VICTORY_RESIDENCY=1`, codec-d/cool_fox c64fc9b4/e94d277a: fewer
     // spares while the system is short of memory, and idle blocks let go now,
     // not at the pool's next allocation.)
     let pressure = crate::residency::pressured();
-    let limit = spares(memory, crate::host::keep_freed() && !pressure);
+    let limit = spares(memory, crate::host::keep_freed() && !pressure).min(spare_cap());
     SPARES.store(limit, Ordering::Relaxed);
     let tick = now();
     if let Ok(mut pool) = TEXTURES.try_lock() {
@@ -765,6 +792,23 @@ mod tests {
         pool.give(held, REST);
         pool.reclaim(2 * REST, 0, true);
         assert_eq!(pool.blocks(), 0);
+    }
+
+    #[test]
+    fn small_card_cap_trims_only_empty_blocks() {
+        let mut pool = Pool::new(SPARE_KEPT);
+        let (held, _, _) = pool.take(BLOCK / 2, 1, 0, || Some(1)).unwrap();
+        let (resting, _, _) = pool.take(BLOCK / 2, 1, 0, || Some(1)).unwrap();
+        pool.give(resting, 0);
+        for i in 0..64 { pool.add(i, 0); }
+        pool.reclaim(0, 4, true);
+        assert_eq!(pool.blocks(), 5); // Four empty, one still owned/resting.
+        assert_eq!(pool.resting.len(), 1);
+        pool.reclaim(REST, 4, true);
+        assert_eq!(pool.blocks(), 5); // Live half keeps its block.
+        pool.give(held, REST);
+        pool.reclaim(2 * REST, 4, true);
+        assert_eq!(pool.blocks(), 4);
     }
 
     #[test]
