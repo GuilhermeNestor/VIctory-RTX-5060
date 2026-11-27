@@ -27,7 +27,7 @@ jobs:
         if: matrix.version == 'experimental'
         run: 'cargo test --locked -p victory-gpu --features diagnostics frame_stats::'
       - name: Pool lifetime and trimming regression
-        run: cargo test --locked -p victory-gpu --features diagnostics pool::tests:: -- --test-threads=1
+        run: 'cargo test --locked -p victory-gpu --features diagnostics pool::tests:: -- --test-threads=1'
       - name: Source policy
         run: cargo xtask policy
       - name: Record revision
