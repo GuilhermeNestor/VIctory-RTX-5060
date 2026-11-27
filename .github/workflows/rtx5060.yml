@@ -25,7 +25,7 @@ jobs:
         run: cargo build --locked --profile diag -p victory --features diagnostics
       - name: CPU-only frame statistics tests
         if: matrix.version == 'experimental'
-        run: cargo test --locked -p victory-gpu --features diagnostics frame_stats::
+        run: 'cargo test --locked -p victory-gpu --features diagnostics frame_stats::'
       - name: Pool lifetime and trimming regression
         run: cargo test --locked -p victory-gpu --features diagnostics pool::tests:: -- --test-threads=1
       - name: Source policy
